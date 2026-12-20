@@ -1,0 +1,250 @@
+<!doctype html><html lang=es><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><title>En busca de la estrella de Belén</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at bottom,#484181,#09122e 75%);color:#fff6da;font:17px system-ui;text-align:center;min-height:100dvh}canvas{position:fixed;inset:0;z-index:-1}header{padding:3vh 0;text-shadow:0 3px 10px #080f27}small{letter-spacing:.25em;text-transform:uppercase;font:bold 12px system-ui;color:#ffd681}h1,h2{font: bold clamp(26px,4vw,60px) Georgia;margin:4px;color:#ffe6a4}h2{font-size:27px}section,aside{background:#091635ec;border:1px solid #ffc87566;border-radius:24px;padding:20px;box-shadow:0 10px 40px #080d2477}section{position:fixed;bottom:3%;left:50%;transform:translateX(-50%);width:min(94%,660px)}aside{position:absolute;right:2%;top:19%;width:245px;font-size:14px;overflow-wrap:anywhere}img{width:170px;border-radius:12px;margin:12px}button,input,select{border:none;padding:14px 20px;border-radius:15px;margin:5px;font:bold 17px system-ui;max-width:95%}button{cursor:pointer;color:#352041;background:linear-gradient(#ffea9e,#ffb647);box-shadow:0 4px #a45b2c}button:active{transform:translateY(3px)}button:disabled{opacity:.5}p{margin:9px auto}b{color:#ffd17a}#die{font:100px Arial;animation:spin .35s linear 4} @keyframes spin{to{transform:rotate(360deg)}}.phone section{position:static;transform:none;margin:6vh auto;max-width:430px}.phone button{min-width:65px;font-size:22px}.phone input,.phone select{width:95%}#list{font-size:14px;margin:8px;overflow-wrap:anywhere} @media(max-height:720px){aside{top:13%;padding:9px}img{width:132px}section{padding:10px}}
+</style><link rel="stylesheet" href="/stage.css">
+<header><small>✦ En busca de la ✦</small><h1>estrella de Belén</h1></header><main></main><div id="ranking" hidden></div><aside hidden></aside><section>Conectando…</section>
+<script src="/socket.io/socket.io.js"></script><script src="/lamparas.js"></script><script src="/flock.js"></script><script src="/tiempos.js"></script><script src="/carrera.js"></script><script src="/duel.js"></script><script src="/joystick.js"></script><script src="/locucion.js"></script><script src="/sonido.js"></script><script src="/retos.js"></script><script src="/reglas.js"></script><script>
+const socket=io(),code=new URLSearchParams(location.search).get('s'),box=document.querySelector('section'),invite=document.querySelector('aside')
+const story=[
+['Oriente','Los magos ven una estrella y parten en busca del rey de los judíos.','Mt 2,1–2'],
+['Jerusalén','Herodes se inquieta. Los maestros señalan a Belén como el lugar anunciado.','Mt 2,3–8'],
+['Camino de Belén','José y María viajan desde Nazaret para inscribirse.','Lc 2,4–5'],
+['Los campos','Un ángel anuncia a los pastores que ha nacido el Salvador. El cielo se llena de alabanzas.','Lc 2,8–14'],
+['La estrella','Los pastores se apresuran. Los magos se alegran al volver a ver la estrella.','Lc 2,15–16 · Mt 2,9–10'],
+['Emanuel, Dios con nosotros','¡Encontramos a Jesús bebé en el pesebre! Los magos ofrecen oro, incienso y mirra. Avisados en sueños, regresan por otro camino.','Lc 2,7–20 · Mt 2,11–12 · Mt 1,23']]
+const castNames=['Baltasar','Melchor','Gaspar','Herodes','Ángel','María','José','Pastor joven','Pastor','Pastor mayor']
+function faceIcon(player){
+ const n=player.character
+ if(n==null)return '<span class="unknownHero" aria-label="Sin elegir">?</span>'
+ return '<img class="avatar" src="/cast/'+n+'.webp" alt="'+castNames[n]+'">'
+}
+function chooseHero(g,me,list){
+ const picker=document.createElement('div')
+ picker.id='cast'
+ picker.style.setProperty('--user',playerColors[g.players.indexOf(me)])
+ const label=document.createElement('p')
+ label.textContent='Elige tu personaje'
+ picker.append(label)
+ for(const n of [0,1,2,4,5,6,7,8,9,3]){
+   const button=document.createElement('button')
+   button.type='button'
+   button.setAttribute('aria-pressed',String(me.character===n))
+   button.setAttribute('aria-label',castNames[n])
+   button.innerHTML=faceIcon({character:n})+'<span>'+castNames[n]+'</span>'
+   const owner=g.players.find(x=>x.character===n)
+   if(owner&&owner!==me){
+     button.disabled=true
+     button.setAttribute('aria-label',castNames[n]+', elegido por '+owner.name)
+     const lock=document.createElement('span')
+     lock.className='holder'
+     lock.textContent=owner.name
+     button.append(lock)
+   }
+   button.onclick=()=>socket.emit('character',n)
+   picker.append(button)
+ }
+ const selected=document.createElement('b')
+ selected.textContent=me.character==null?'Elige un personaje para confirmar.':(g.players.indexOf(me)+1)+' · '+me.name+' juega como '+castNames[me.character]
+ selected.setAttribute('role','status')
+ if(me.character!=null){
+   const release=document.createElement('button')
+   release.className='freeHero'
+   release.textContent='Liberar personaje'
+   release.onclick=()=>socket.emit('character',null)
+   selected.append(release)
+ }
+ picker.append(selected)
+ list.before(picker)
+}
+let current,controllerId=null
+const key='estrella:'+code
+let token
+try{if(code)token=sessionStorage.getItem(key)}catch{}
+function remember(value){
+ token=value
+ try{if(value)sessionStorage.setItem(key,value);else sessionStorage.removeItem(key)}catch{}
+}
+function closed(){stopDriving();box.textContent='Conexión cerrada. Recarga para crear o unirte a una nueva partida.';invite.hidden=true}
+socket.on('closed',()=>{if(code)remember(null);closed()})
+socket.on('disconnect',()=>{
+ if(!code)return closed()
+ current=null
+ stopDriving()
+ document.querySelector('#ranking').hidden=true
+ box.textContent='Reconectando con la sala…'
+})
+if(code){
+ document.body.className='phone'
+ document.body.append(document.querySelector('#ranking'))
+ socket.on('controller',(id,value)=>{controllerId=id;remember(value)})
+ socket.on('connect',()=>{
+   if(token)socket.emit('resume',code,token)
+   else joinForm()
+ })
+ socket.on('expired',()=>{remember(null);joinForm();document.querySelector('#msg').textContent='Tu lugar ya no está reservado. Si la partida empezó, espera a la siguiente sala.'})
+ socket.on('busy',()=>{
+   box.textContent='Esperando a que se desconecte el mando anterior…'
+   setTimeout(()=>{if(socket.connected&&token&&!current)socket.emit('resume',code,token)},1500)
+ })
+ function joinForm(){
+ box.innerHTML='<h2>Únete al viaje</h2><form><input required maxlength=16 placeholder="Tu nombre"><button>Entrar</button></form><p id="msg"></p>'
+ box.querySelector('form').onsubmit=e=>{e.preventDefault();socket.emit('join',code,e.target[0].value)}
+ }
+ socket.on('errorMsg',m=>document.querySelector('#msg').textContent=m)
+ socket.on('characterBusy',(n,name)=>{
+   const status=document.querySelector('#cast b')
+   if(status)status.prepend(document.createTextNode(name+' ya eligió a '+castNames[n]+'. '))
+ })
+}else{
+ import('./scene.js').then(m=>{window.draw=m.draw;if(current)draw(current)}).catch(err=>{console.error(err);document.querySelector('header').append(' Comprueba WebGL 2 y recarga la página.')})
+ installSoundControls()
+ socket.emit('create',location.origin)
+ socket.emit('mode','Individual')
+ socket.on('invite',v=>{invite.hidden=false;invite.innerHTML='<small>Escanea para jugar</small><img><div></div>';invite.querySelector('img').src=v.img;invite.querySelector('div').textContent=v.url})
+}
+if(code)socket.on('walkers',(round,walkers)=>{if(drive&&current.round===round&&current.kind===1)drive.draw(walkers[controllerId])})
+if(code)socket.on('world',(round,w)=>{if(drive&&current.round===round)drive.draw(w)})
+if(code)socket.on("herds",(round,herds)=>{if(drive&&current.round===round)drive.draw(herds[controllerId])})
+let showTimer,room,choice=-1,deadline=0,reactionEnd=0
+function showFilm(){
+ clearTimeout(showTimer)
+ let beat=0
+ function step(){
+ if(beat===9){stopFilm();return}
+ render({...room,phase:'cinema',pos:15,turn:-1,beat,previewFilm:true})
+ showTimer=setTimeout(step,[3200,3200,3000,3200,3600,3500,8000,3800,11000][beat++])
+ }
+ step()
+}
+function stopFilm(){stopCues();clearTimeout(showTimer);showTimer=null;render(room)}
+socket.on('state',(g,now)=>{
+ if(g.phase==='land')rulesDeadline=performance.now()+Math.max(0,g.introUntil-(now||Date.now()))
+ if(g.phase==='play')deadline=performance.now()+Math.max(0,g.until-(now||Date.now()))
+ if(g.phase==='play'&&g.windowMs&&code){const due=g.due[controllerId]||g.due[g.links[controllerId].find(id=>g.due[id])];reactionEnd=performance.now()+Math.max(0,(due||0)-now)}
+ room=g
+ if(drive&&g.kind===5&&g.phase==='play'&&g.round===current.round&&!g.lost[controllerId]&&g.answers[controllerId]!=='ok'){current=g;drive.draw();return}
+ if(drive&&g.phase==="play"&&g.round===current.round&&g.answers[controllerId]!=="ok"&&!g.lost[controllerId]){current=g;drive.draw(g.world||g.walkers?.[controllerId]||g.herds[controllerId]);return}
+ if(current?.demo&&g.players.length){stopFilm();return}
+ if(showTimer)return
+ // Do not replace a control under a finger when a different player taps.
+ if(code&&g.phase==='play'&&current?.phase==='play'&&g.round===current.round&&g.action
+   &&g.action.id!==controllerId&&!(g.kind===5&&g.links[controllerId].includes(g.action.id))){
+   current=g;return
+ }
+ render(g)
+})
+function render(g){
+ stopDriving();cues(g)
+ document.body.dataset.phase=g.phase;current=g;if(!code)mixMusic();window.draw?.(g)
+ let me=g.players.find(x=>x.id===controllerId),a=g.answers?.[controllerId],stage=Math.floor(g.pos/5)
+ if(g.pos===24)stage=5
+ let [title,line,ref]=story[stage],html='<small>✦ '+g.pos+' / 24 · '+title+'</small>'
+ if(g.practice)html=g.demo?'<small>Demostración · Mandos simulados</small>':''
+ invite.hidden=!!code||g.phase!=='lobby'
+ switch(g.phase){
+ case 'lobby':html='<h2>'+g.players.length+' de 10 viajeros</h2><div id=list></div>'+(code?'':'<button disabled>Comenzar viaje</button>');break
+ case 'ready':html+='<h2>Turno de <span id="active"></span></h2>'+(!code||me?.team===g.active?'<button onclick="socket.emit(\'roll\')">Lanzar dado</button>':'Espera el lanzamiento');break
+ case 'dice':html+='<div id=die>'+ '⚀⚁⚂⚃⚄⚅'[g.die-1]+'</div>';break
+ case 'number':html+='<h2>¡Salió el '+g.die+'! '+ '⚀⚁⚂⚃⚄⚅'[g.die-1]+'</h2><p>De la casilla '+g.pos+' a la '+Math.min(24,g.pos+g.die)+'</p>';break
+ case 'move':html+='<h2>Avanzando · '+(g.pos-g.from)+' de '+(g.to-g.from)+'</h2><p>Casilla '+g.pos+' → '+g.to+'</p>';break
+ case 'cinema':html='<small>Lucas 2, 8–14 · '+(g.beat+1)+' / 9</small><p>'+captions[g.beat]+'</p>'+(g.previewFilm?'<button onclick="stopFilm()">Volver a la sala</button>':'');break
+ case 'story':case 'end':html+='<p>'+line+'</p><b>'+ref+'</b>';if(!code&&g.phase==='end')html+=' <button onclick="location.reload()">Otra partida</button>';break
+ case 'land':html=briefing(g,me);break
+ case 'watch':case 'play':html+=mini(g,me);break
+ case 'adjust':html+='<h2>Posiciones actualizadas</h2>';break
+ case 'back':html+='<h2>Retroceden una casilla</h2>';break
+ case 'result':{
+ const wins=g.players.filter(x=>g.answers[x.id]==='ok').length
+ const title=code?(a==='ok'?'★ ¡Ganaste el reto!':'Perdiste el reto · '+g.lost[controllerId]):(!wins?'Nadie superó el reto':wins+' de '+g.players.length+' superaron el reto')
+ const delta=me?g.changes?.[me.team]:null
+ const effect=g.positions?(code?(delta>0?'Avanzas una casilla':delta<0?'Retrocedes una casilla':'Conservas tu posición'):'Consulta los cambios en la clasificación'):g.practice?'Volviendo a la sala…':g.penalty?'El grupo retrocede una casilla':g.bonus?'Avance extra +'+g.bonus:'El grupo conserva este punto de control'
+ html+='<h2>'+title+'</h2><p>'+effect+'</p>'
+ if(!g.practice&&wins)html+='<b>'+g.players.filter(p=>g.answers[p.id]==='ok').map(p=>esc(p.name)+(p.small===0?' ★ ¡Estrella grande!':'')).join(' · ')+' · +10 monedas y +1 estrella pequeña por ganador</b>'
+ break
+ }
+ }
+  if(g.phase==='story'){
+ let face=['16% 5%','99% 3%','37% 69%','2% 67%','99% 67%'][stage]
+ html='<div class="narration"><i class="portrait" style="--face:'+face+'"></i><div>'+html+'</div></div>'
+ }
+ if(!code&&g.phase==='lobby')html='<nav><button aria-label="Mundo anterior" onclick="window.preview?.(-1)">‹</button><b id="world">Oriente nevado</b><button aria-label="Siguiente mundo" onclick="window.preview?.(1)">›</button><button onclick="showFilm()">▶ Los pastores</button></nav>'+html
+ if(g.demo)html+='<button onclick="stopFilm()">Volver a la sala</button>'
+ if(me&&!g.practice&&['ready','result','end'].includes(g.phase))html+='<p class="wallet">🪙 '+me.coins+' · ★ '+me.stars+' grandes · ✦ '+me.small+'/3 pequeñas</p>'
+ box.innerHTML=html
+ rankBoard(g,me)
+ if(code&&g.phase==="play"&&g.kind>1&&g.kind<5)puzzlePad(box)
+ if(code&&g.phase==="play"&&g.kind===5)startRunPad()
+ if(code&&(g.kind<=1||g.kind>=6)&&g.phase==="play")startDriving(g)
+ tick()
+
+ const teams=[...new Set(g.players.map(x=>x.team))].map(t=>{
+ let members=g.players.filter(x=>x.team===t)
+ return {t,name:members.map(x=>x.name).join(' + '),score:members.reduce((a,x)=>a+x.points,0)}
+ }).sort((a,b)=>b.score-a.score)
+ if(g.phase==='ready'){
+ const active=document.querySelector('#active')
+ active.innerHTML=g.players.filter(x=>x.team===g.active).map(x=>faceIcon(x)+' '+esc(x.name)).join(' + ')
+ }
+ if(g.phase==='end'&&g.positions){
+ let scores=document.createElement('p')
+ scores.style.fontSize='14px'
+ scores.textContent='🏆 '+teams.filter(x=>g.champions.includes(x.t)).map(x=>x.name).join(' · ')+' · Meta alcanzada'
+ box.append(scores)
+ }
+ if(g.phase==='lobby'){
+ let list=document.querySelector('#list')
+ list.textContent=g.players.map(x=>(g.mode==='Parejas'?(x.team?'P'+x.team:'Libre')+' · ':'')+x.name).join(' | ')||'Escanea el QR con tu celular, escribe tu nombre y elige tu personaje.'
+ if(!code){
+ if(g.players.length){
+ list.className='roster'
+ const waiting=g.players.filter(x=>!x.ready)
+ box.querySelector('h2').textContent=waiting.length?(g.players.length-waiting.length)+' de '+g.players.length+' listos · '+(waiting.length===1?'Falta ':'Faltan ')+waiting.map(x=>x.name).join(', '):'✓ Todos listos · '+g.players.length+' de 10 viajeros'
+ list.innerHTML=g.players.map((x,i)=>{
+ const status=x.character==null?'Falta personaje':!x.team?'Falta pareja':x.ready?'✓ Listo':'Falta confirmar'
+ return '<span class="'+(x.ready?'confirmed':'waiting')+'" style="--user:'+playerColors[i]+'">'+faceIcon(x)+'<strong>'+(i+1)+' · '+esc(x.name)+(g.mode==='Parejas'&&x.team?' · P'+x.team:'')+'</strong><em>'+status+'</em></span>'
+ }).join('')
+ }
+ let select=document.createElement('select')
+ select.setAttribute('aria-label','Modalidad')
+ for(let mode of ['Cooperativa','Individual','Parejas'])select.add(new Option(mode,mode,false,mode===g.mode))
+ select.onchange=()=>socket.emit('mode',select.value)
+ const launch=box.lastElementChild,game=document.createElement('select')
+ game.setAttribute('aria-label','Partida o minijuego')
+ game.add(new Option('Tablero · Eliminación',-1))
+ game.add(new Option('Tablero · Clásico',-2))
+ games.forEach((title,i)=>game.add(new Option(title,i)))
+ game.value=choice
+ function launchLabel(){
+ launch.disabled=(!g.players.length&&choice<0)||g.players.some(x=>!x.team||x.character==null||!x.ready)
+ launch.textContent=choice<0?'Comenzar viaje':g.players.length?'Jugar reto 3D':'Ver demo 3D'
+ }
+ game.onchange=()=>{choice=Number(game.value);launchLabel()}
+ launch.onclick=()=>choice<0?socket.emit('start',choice===-1?'duels':'classic'):g.players.length?socket.emit('practice',choice):previewGame(choice)
+ launchLabel();launch.before(select,game)
+ if(g.players.some(x=>!x.team))list.append(' — Falta confirmar parejas en los celulares.')
+ }else{
+ box.querySelector('h2').textContent=g.mode+' · '+me.name
+ chooseHero(g,me,list)
+ if(g.mode==='Parejas'){
+ const action=(label,id)=>{let btn=document.createElement('button');btn.textContent=label;btn.onclick=()=>socket.emit('partner',id);list.append(btn)}
+ let chosen=g.players.find(x=>x.id===me.want)
+ list.textContent=me.team?'Tu compañero es '+chosen.name:chosen?'Esperando a '+chosen.name:'Elige a tu compañero'
+ list.append(document.createElement('br'))
+ if(chosen)action(me.team?'Dejar pareja':'Cancelar invitación',null)
+ if(!me.team)for(let x of g.players)if(x!==me&&!x.team&&x!==chosen)action((x.want===me.id?'Aceptar a ':'Invitar a ')+x.name,x.id)
+ }
+ const ready=document.createElement('button')
+ ready.id='confirmReady'
+ ready.disabled=me.character==null||!me.team
+ ready.textContent=me.ready?'Cancelar confirmación':'Listo'
+ ready.onclick=()=>socket.emit('ready',!me.ready)
+ const hint=document.createElement('p')
+ hint.setAttribute('role','status')
+ hint.textContent=me.ready?'✓ Estás listo. Espera al anfitrión.':me.character==null?'Elige un personaje.':!me.team?'Confirma tu pareja.':'Pulsa Listo para confirmar.'
+ box.append(hint,ready)
+ }
+ }
+}
+function tick(){if(current?.phase==='land')tickIntro();const bar=document.querySelector('#reaction');if(bar)bar.value=Math.max(0,reactionEnd-performance.now());let t=document.querySelector('#time');if(t)t.textContent=Math.max(0,Math.ceil((deadline-performance.now())/1000))+' s'}
+setInterval(tick,50)
+</script></html>
